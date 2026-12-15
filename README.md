@@ -239,6 +239,21 @@ kernel panic, 254 wasm trap, 255 fatal error. The CLI is built on the
 mounts](#mount-host-files) and `--forward` its
 [`vm.connect()`](#talk-over-vsock).
 
+### 🔐 Encrypted data disk
+
+```sh
+npx unkernel --data my-data.img --encrypt     # asks for a new passphrase, then boots
+npx unkernel --data my-data.img               # an encrypted disk is recognised: asks to unlock it
+npx unkernel crypt passwd my-data.img         # also: create, encrypt, decrypt, grow, info
+```
+
+`--encrypt` keeps the data disk encrypted at rest: AES-256-XTS per sector
+under a random master key, which the passphrase unlocks through scrypt (as
+LUKS does). The passphrase is asked before the kernel boots, or read from
+`--passphrase-file`, `UNKERNEL_PASSPHRASE_FILE` or `UNKERNEL_PASSPHRASE`; a
+wrong one exits with code 3. SIGTERM powers the guest off cleanly.
+[docker/README.md](docker/README.md) runs it on a server in Docker.
+
 ## 🔍 How it works
 
 Most "Linux in the browser" projects take one of three approaches:

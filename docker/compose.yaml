@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+# unkernel with an encrypted data disk. From the repository root:
+#
+#   docker compose -f docker/compose.yaml up -d --build
+#   docker attach unkernel     # type the passphrase (twice on the first start)
+#                              # Ctrl-P Ctrl-Q detaches and leaves it running
+#
+# docker/README.md has the details.
+name: unkernel
+services:
+  unkernel:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        UNKERNEL_DISTROS: alpine        # alpine,debian to bake both in
+    image: unkernel-encrypted:latest
+    container_name: unkernel
+    restart: unless-stopped
+    # A terminal for the passphrase prompt and the guest's console.
+    stdin_open: true
+    tty: true
+    # An init as PID 1 forwards docker stop's SIGTERM: the guest powers off cleanly.
+    init: true
+    stop_grace_period: 30s
+    environment:
+      UNKERNEL_DISTRO: alpine
+      UNKERNEL_MEM: "1024"
+      UNKERNEL_DATA_SIZE: 20G           # only used when the disk is created
+      UNKERNEL_FORWARDS: ""             # e.g. "2222:22 8080:80", and publish them under ports:
+    # ports:
+    #   - "127.0.0.1:2222:2222"
+    #   - "8080:8080"
+    volumes:
+      - unkernel-data:/data
+    # Unattended unlock (the passphrase then sits on this server's disk, which
+    # weakens the encryption to the protection of that file): uncomment, and
+    # put the passphrase in docker/passphrase.txt (chmod 600).
+    # secrets:
+    #   - unkernel_passphrase
+
+volumes:
+  unkernel-data:
+
+# secrets:
+#   unkernel_passphrase:
+#     file: ./passphrase.txt

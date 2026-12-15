@@ -36,6 +36,7 @@ const {
 	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeGattCentral, FakeSerialBackend, FakeUsbBackend, KernelInstance, VirtualLeController, fakeDemoPeripheral, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
 	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
+	createEncryptedImageFromKwsparse, isEncryptedImage, unlockImage, CryptError, EncryptedFileDisk, getPassphrase, passphraseSource, parseSize,
 } = await import("./node/cli-imports.ts");
 
 // Next to this file, like the Node entry's (this module is an entry too, so
@@ -49,14 +50,15 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--mem MiB] [--zram[=MiB] | --zswap[=MiB]] [--timeout seconds] [--input "text"] [--input-delay seconds]
        [--size COLSxROWS] [--stats] [--profile FILE [--profile-hz N] [--profile-insns N] [--profile-root DIR]]
        [--disk image.ext4[:ro]|URL[:ro]]... [--snapshot]
-       [--data FILE [--data-template FILE.kwsparse.gz]]
+       [--data FILE [--data-template FILE.kwsparse.gz] [--encrypt] [--data-size SIZE] [--passphrase-file FILE]]
        [--no-net | --net-wisp URL] [--net-mtu N] [--no-jit] [--display[=WxH[@DPI]]] [--gpu]
        [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
        [--tailscale-exit-node NAME]
        [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--usb] [--worker[=shared|messages]] [--cpus N]
-       [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
+       [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--forward-bind ADDR] [--wasi]
        [--restore FILE]
+       unkernel crypt create|encrypt|decrypt|passwd|grow|info ...   (unkernel crypt --help)
 
 With no arguments it boots Alpine on the bundled kernel, interactive on this
 terminal; Ctrl-] quits. The bundled kernel (unkernel.wasm: vmlinux32.wasm with
@@ -125,6 +127,18 @@ created (sparse, 4 GiB) from the data disk template: --data-template, else the k
 one (custom section unkernel.datadisk), else vendor/build/disk/kwdata.kwsparse.gz
 (kernel/build.sh datadisk). An existing FILE is used in place, like --disk
 (--snapshot applies too).
+
+Disk encryption: --encrypt makes a new FILE an encrypted data disk
+(AES-256-XTS, the key unlocked with a passphrase through scrypt, as LUKS
+does); an existing FILE that is encrypted is recognised by its header, with
+or without --encrypt. The passphrase is asked on the terminal before the
+kernel boots (twice for a new disk), or read from --passphrase-file FILE,
+UNKERNEL_PASSPHRASE_FILE (a Docker secret, say) or UNKERNEL_PASSPHRASE. A
+wrong one exits with code 3 before booting. --data-size SIZE (such as 16G)
+sizes a new encrypted disk; the guest grows its file system to it. --snapshot
+does not apply to an encrypted disk. \`unkernel crypt\` creates one without
+booting, encrypts or decrypts a copy of an existing disk, changes the
+passphrase and grows a disk.
 
 Networking (a user-mode NAT of TCP and UDP over host sockets) is on by
 default: --no-net disables it, --net-mtu N sets the MTU handed out by DHCP.
@@ -237,6 +251,8 @@ the host as it happens; host changes show in the guest within 1 s. Files show
 as uid and gid 1000's (the distro images' user); symlinks stay symlinks and are
 never followed on the host.
 
+--forward-bind ADDR listens on ADDR instead of 127.0.0.1 (0.0.0.0 in a
+container, so that published ports reach it; UNKERNEL_FORWARD_BIND too).
 --forward HOSTPORT:GUESTPORT listens on the host's 127.0.0.1:HOSTPORT and
 connects each connection to the guest's 127.0.0.1:GUESTPORT (repeatable), e.g.
 --forward 8000:80 for a web server in the guest: through kwtty over vsock (the
@@ -307,13 +323,24 @@ generation when a snapshot first includes it.
 The guest console (hvc0) gets the window size of stdout when it is a TTY, and
 follows its resizes; --size COLSxROWS sets a fixed size instead.
 
-Exit codes: 0 power off, 1 halt (kwtest on failure) or boot failure, 2 restart,
+Exit codes: 0 power off, 1 halt (kwtest on failure) or boot failure, 2 restart, 3 wrong
+passphrase for an encrypted --data disk,
 124 --timeout, 253 kernel panic, 254 wasm trap, 255 host runtime error.`;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
 const args = process.argv.slice(2);
+if (args[0] === "crypt") {
+	const { cryptMain } = await import("./node/crypt-cli.ts");
+	process.exit(await cryptMain(args.slice(1), {
+		template: () => {
+			const datadisk = bundledBoot(new WebAssembly.Module(readFileSync(bundledKernelUrl))).datadisk;
+			if (!datadisk) throw new Error("the bundled kernel carries no data disk template: pass --data-template");
+			return datadisk;
+		},
+	}));
+}
 if (args.includes("--help") || args.includes("-h")) {
 	process.stdout.write(`${USAGE}\n`);
 	process.exit(0);
@@ -520,7 +547,54 @@ const addDisk = async (arg: string) => {
 const diskCount = () => (distro ? 1 : 0) + disks.length + diskSpecsOut.length;
 for (const spec of diskSpecs) await addDisk(spec);
 const dataPath = opt("data");
-if (dataPath) {
+const passphraseFile = opt("passphrase-file");
+if (dataPath && (flag("encrypt") || isEncryptedImage(dataPath))) {
+	// An encrypted data disk: unlocked here, before the kernel boots.
+	if (flag("snapshot")) {
+		process.stderr.write("[host] --snapshot does not apply to an encrypted data disk\n");
+		process.exit(1);
+	}
+	try {
+		let key: string;
+		if (!existsSync(dataPath)) {
+			const tplPath = opt("data-template") ?? (bundled.datadisk ? undefined : path.join(root, "vendor/build/disk/kwdata.kwsparse.gz"));
+			if (tplPath && !existsSync(tplPath)) {
+				process.stderr.write(`[host] --data: no ${dataPath} and no template ${rel(tplPath)} (kernel/build.sh datadisk)\n`);
+				process.exit(1);
+			}
+			process.stderr.write(`[host] creating encrypted data disk ${dataPath}: choose a passphrase (it cannot be recovered)\n`);
+			const pass = await getPassphrase({ file: passphraseFile, prompt: "New disk passphrase: ", confirm: true, log: (m: string) => process.stderr.write(m + "\n") });
+			const sizeArg = opt("data-size");
+			const r = await createEncryptedImageFromKwsparse(dataPath, tplPath ? readFileSync(tplPath) : bundled.datadisk!, pass, { size: sizeArg ? parseSize(sizeArg) : undefined });
+			process.stderr.write(`[host] data disk: created encrypted ${dataPath} (${r.size / 1048576} MiB) from ${tplPath ? rel(tplPath) : "the bundled template"}\n`);
+			key = unlockImage(dataPath, pass);
+		} else {
+			if (!isEncryptedImage(dataPath)) {
+				process.stderr.write(`[host] --encrypt: ${dataPath} is a plain disk; make an encrypted copy with: unkernel crypt encrypt ${dataPath} NEW.img\n`);
+				process.exit(1);
+			}
+			const source = passphraseSource(passphraseFile);
+			if (!source) process.stderr.write(`[host] ${dataPath} is encrypted\n`);
+			for (let attempt = 1; ; attempt++) {
+				const pass = await getPassphrase({ file: passphraseFile, prompt: `Passphrase for ${path.basename(dataPath)}: `, log: (m: string) => process.stderr.write(m + "\n") });
+				try {
+					key = unlockImage(dataPath, pass);
+					break;
+				} catch (e) {
+					if (!(e instanceof CryptError) || source || attempt >= 3) throw e;
+					process.stderr.write(`[host] ${(e as Error).message}, try again\n`);
+				}
+			}
+			process.stderr.write(`[host] data disk: ${dataPath} unlocked${source ? ` (passphrase from ${source})` : ""}\n`);
+		}
+		if (!worker) disks.push(new EncryptedFileDisk(dataPath, key));
+		else diskSpecsOut.push({ kind: "file", path: dataPath, encryptionKey: key });
+	} catch (e) {
+		process.stderr.write(`[host] data disk ${dataPath}: ${(e as Error).message}\n`);
+		process.exit(e instanceof CryptError ? 3 : 1);
+	}
+	process.stderr.write(`[host] data disk: ${dataPath} (encrypted) is /dev/wd${String.fromCharCode(96 + diskCount())}\n`);
+} else if (dataPath) {
 	if (!existsSync(dataPath)) {
 		const tplPath = opt("data-template") ?? (bundled.datadisk ? undefined : path.join(root, "vendor/build/disk/kwdata.kwsparse.gz"));
 		if (tplPath && !existsSync(tplPath)) {
@@ -643,13 +717,14 @@ let vm: KernelHandle;
 let vmReady!: (vm: KernelHandle) => void;
 const booted = new Promise<KernelHandle>((r) => (vmReady = r));
 // Listen before booting, so a taken port fails at once; connections wait for the kernel.
+const forwardBind = opt("forward-bind") ?? process.env.UNKERNEL_FORWARD_BIND ?? "127.0.0.1";
 const servers: Server[] = [];
 for (const f of forwards) {
 	const server = createServer({ allowHalfOpen: true, pauseOnConnect: true }, (sock) => void forward(sock, f.guest));
 	try {
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);
-			server.listen(f.host, "127.0.0.1", () => resolve());
+			server.listen(f.host, forwardBind, () => resolve());
 		});
 	} catch (e) {
 		process.stderr.write(`[host] --forward ${f.host}:${f.guest}: ${(e as Error).message}\n`);
@@ -658,7 +733,7 @@ for (const f of forwards) {
 	server.on("error", (e) => log(`[host] forward ${f.host}: ${e.message}`));
 	server.unref(); // the kernel keeps the process alive, not the listener
 	servers.push(server);
-	log(`[host] forwarding 127.0.0.1:${f.host} to the guest's 127.0.0.1:${f.guest}`);
+	log(`[host] forwarding ${forwardBind}:${f.host} to the guest's 127.0.0.1:${f.guest}`);
 }
 
 // One forwarded connection: vm.connect(), then bytes both ways, with
@@ -740,6 +815,7 @@ if (!sizeOpt && process.stdout.isTTY) process.stdout.on("resize", () => vm.resiz
 
 if (interactive) {
 	process.stdin.setRawMode(true);
+	process.stdin.resume(); // paused after a disk passphrase prompt
 	process.stdin.on("data", (d: Buffer) => {
 		if (d.includes(0x1d)) {
 			process.stderr.write("\n[host] Ctrl-] pressed, exiting\n");
@@ -947,3 +1023,24 @@ vm.exited.then(async (res) => {
 	await snapshotWrite; // a {save=FILE} may still be writing
 	finish(res);
 });
+
+// SIGTERM (docker stop, systemd) and SIGHUP: power the guest off cleanly, so
+// its disks are synced and its file systems clean; if the guest does not
+// stop within 20 s (no vsock, a hung guest), flush the disks and exit.
+let stopping = false;
+const stopGuest = (sig: string): void => {
+	if (stopping) {
+		process.stderr.write(`\n[host] ${sig} again: exiting now\n`);
+		process.exit(143);
+	}
+	stopping = true;
+	process.stderr.write(`\n[host] ${sig}: powering the guest off\n`);
+	const hard = setTimeout(() => {
+		process.stderr.write("[host] the guest did not stop: syncing the disks and exiting\n");
+		void vm.sync({ timeout: 10000 }).finally(() => process.exit(143));
+	}, 20000);
+	hard.unref();
+	if (!flag("no-vsock")) void vm.exec("poweroff", [], { user: "root" }).catch((e: Error) => process.stderr.write(`[host] poweroff: ${e.message}\n`));
+};
+process.on("SIGTERM", () => stopGuest("SIGTERM"));
+process.on("SIGHUP", () => stopGuest("SIGHUP"));

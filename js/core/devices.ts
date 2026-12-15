@@ -61,6 +61,8 @@ export interface FileDiskSpec extends SpecCommon {
 	snapshot?: boolean;
 	/** As the distro image (CreateKernelOptions.distro): its SHA-256 (hex), the stamp a snapshot records (distro.ts); other disks ignore it. */
 	sha256?: string;
+	/** An encrypted image (node/crypt-disk.ts): its unlocked master key, hex (unlockImage()). Not with `snapshot`. */
+	encryptionKey?: string;
 }
 
 /** An image served over HTTP with Range support, read lazily, under a copy-on-write overlay. */

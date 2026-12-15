@@ -26,3 +26,6 @@ export { nodePlatform } from "./platform.ts";
 export { cliSound, cliSoundIn } from "./sound.ts";
 export { cliCamera } from "./camera.ts";
 export { serveWasiPrograms } from "./wasi.ts";
+export { CryptError, EncryptedFileDisk, createEncryptedImageFromKwsparse, isEncryptedImage, unlockImage } from "./crypt-disk.ts";
+export { getPassphrase, passphraseSource } from "./passphrase.ts";
+export { parseSize } from "./crypt-cli.ts";
