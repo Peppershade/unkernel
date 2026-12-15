@@ -75,6 +75,12 @@
 //                                      buttons in Settings). Hiding or leaving the page and
 //                                      Reboot ask the guest to sync first (KW.sync(), the SDK's
 //                                      sync()).
+//   ?crypt=1                           the encrypted data disk instead (crypt.ts): a disk of its
+//                                      own (store kwcrypt), AES-256-XTS in the kernel worker, its
+//                                      key unlocked with a passphrase asked before every boot
+//                                      (created, asked twice, on the first). Worker mode only;
+//                                      the plain disk stays as it is and comes back with ?crypt=0.
+//                                      With ?data=0 neither disk is attached.
 //   ?datastore=idb|opfs                this load only: where the data disk is kept. Default: opfs
 //                                      (the SDK's OpfsDisk, extent files in the origin private
 //                                      file system, written by the kernel worker with synchronous
@@ -306,7 +312,7 @@ export const DEFAULT_CMDLINE = "console=hvc0 rdinit=/init";
 /** localStorage: the saved settings (the header above), a JSON object of strings. */
 export const SETTINGS_KEY = "kw.settings";
 /** The settings' names. ?net=0 is read as ?wisp=0 and never saved. */
-export const SETTING_NAMES: readonly string[] = ["mem", "swap", "append", "net", "wisp", "jit", "verbose", "display", "sound", "mic", "cam", "data", "datasize", "distro", "root", "worker", "shared", "cpus", "autosuspend", "askleave", "gl", "vk", "tailscale", "tsserver", "tsserverkey", "tshost"];
+export const SETTING_NAMES: readonly string[] = ["mem", "swap", "append", "net", "wisp", "jit", "verbose", "display", "sound", "mic", "cam", "data", "crypt", "datasize", "distro", "root", "worker", "shared", "cpus", "autosuspend", "askleave", "gl", "vk", "tailscale", "tsserver", "tsserverkey", "tshost"];
 
 /** The saved settings ({} where there are none or localStorage refuses). */
 export function loadSettings(): Record<string, string> {
@@ -397,6 +403,8 @@ export interface Config {
 	cam: boolean;
 	/** Attach the data disk (?data=0 turns it off). */
 	data: boolean;
+	/** The data disk is the encrypted one (?crypt=1; crypt.ts). */
+	crypt: boolean;
 	/** The data disk's size in GiB (?datasize=; DATA_SIZE_DEFAULT): openDataDisk()'s `size`. */
 	dataSizeGiB: number;
 	/** Where this load keeps the data disk (?datastore=, datastoreFor()): OPFS in worker mode where it works, else IndexedDB. boot.ts may still fall back to IndexedDB (OPFS refused, a migration that did not fit). */
@@ -819,6 +827,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		mic: params.get("mic") !== "0" && params.get("sound") !== "0",
 		cam: params.get("cam") !== "0",
 		data: params.get("data") !== "0",
+		crypt: params.get("crypt") === "1",
 		dataSizeGiB: dataSizeParam(params.get("datasize")),
 		datastore: store.datastore,
 		datastoreWhy: store.why,

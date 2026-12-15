@@ -26,7 +26,7 @@ import { Keys } from "./Keys.tsx";
 import { KeysHud } from "./KeysHud.tsx";
 import { Launchpad } from "./Launcher.tsx";
 import { useBlank } from "./BootIndicator.tsx";
-import { Confirm, OtherTabCard, PasteDialog, ResumeCard, Toast } from "./Overlays.tsx";
+import { Confirm, PassphraseDialog, OtherTabCard, PasteDialog, ResumeCard, Toast } from "./Overlays.tsx";
 import { Apps } from "./Apps.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { Wallpaper } from "./Wallpaper.tsx";
@@ -80,6 +80,7 @@ export function App() {
 			<KeysHud />
 			<PasteDialog />
 			<Confirm />
+			<PassphraseDialog />
 			<Toast />
 		</>
 	);

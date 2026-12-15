@@ -12,6 +12,8 @@ export { DiskInUseError, OPFS_EXTENT, OpfsDisk } from "./opfs-disk.ts";
 export type { OpfsDiskDir, OpfsDiskOptions, OpfsDiskStats, OpfsFormat, OpfsHeader, OpfsSyncFile } from "./opfs-disk.ts";
 export { KWSPARSE_MAGIC, decodeKwsparse, encodeKwsparse, gunzipIfNeeded, gzipBlob, isZeroBlock, kwsparseHeader, readKwsparse } from "./kwsparse.ts";
 export type { KwsparseImage } from "./kwsparse.ts";
+export { CryptError, EncryptedDisk, PBKDF2_ITERATIONS, Xts, createCryptHeader, rewrapCryptHeader, unlockCryptHeader } from "./crypt.ts";
+export type { CryptHeader } from "./crypt.ts";
 export { NetStack, ip4, ip4str } from "./net.ts";
 export type { NetBackend, NetConnection, NetConnectionEvents, NetStackOptions, NetStats, NetTunnel, NetTunnelResolver } from "./net.ts";
 export { RemoteTunnel, TUNNEL_MTU } from "./net-tunnel.ts";

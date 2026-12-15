@@ -1,19 +1,13 @@
-# Only package.json, the lockfile, build.config.ts, tsconfig.json, js/ and docker/ are used.
 .git
 vendor
 node_modules
+**/node_modules
 dist
-web
-gl
-va
-vk
-kernel
-guest
-src
-test
-docs
-assets
-include
+web/.output
+web/.wland-local
+web/kernel
+web/public/distros
 tmp
 *.img
-docker/passphrase.txt
+*.patch
+docker/.env

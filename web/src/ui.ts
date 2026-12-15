@@ -147,6 +147,7 @@ export function createUi(cfg: Config) {
 		cam: cfg.cam ? "on" : "off",
 		append: cfg.baseCmdline,
 		data: cfg.data ? "on" : "off",
+		crypt: cfg.crypt ? "on" : "off",
 		datasize: String(cfg.dataSizeGiB),
 		root: cfg.root === "initramfs" ? "safe" : "overlay",
 		worker: cfg.workerParam ? "on" : "off",
@@ -177,7 +178,7 @@ export function createUi(cfg: Config) {
 			? `Safe mode: the root is the plain ${imageName} (kw.root=initramfs, until you leave safe mode); /data is mounted as usual and your root changes stay in ${upperDir}. kw-overlay status explains, sudo kw-overlay discard starts over from the image.`
 			: null,
 		distro: cfg.distro ? { name: cfg.distro.name, image: cfg.distro.imageId ?? "", url: cfg.distro.url } : null,
-		ctrl: false, keysOn: false, pasteOpen: false, ask: null, paused: false, prefix: false,
+		ctrl: false, keysOn: false, pasteOpen: false, ask: null, passAsk: null, paused: false, prefix: false,
 		fontPref, fontSize: cfg.fontSize, theme: themePref(store("theme")), shownTheme: "dark", termTheme: themePref(store("termtheme")), termGlass: termGlassPref(store("termglass")), copyText: null,
 		display: { attached: false, width: 0, height: 0, keyboard: false, mouse: false, tablet: false,
 			rotate: store("fbRotate") === "1", layout: padLayout(store("padLayout")),
@@ -280,6 +281,7 @@ export function createUi(cfg: Config) {
 	let toastId = 0, toastTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The questions (ui.ask()): the first is shown, the others wait their turn. */
 	let askId = 0;
+	let passAnswer: ((v: string | null) => void) | null = null;
 	const asks: Array<{ q: Ask; resolve: (ok: boolean) => void }> = [];
 	let toastRun: (() => void) | null = null;
 	let otherTabRetry: (() => void) | null = null;
@@ -420,6 +422,25 @@ export function createUi(cfg: Config) {
 		 * time: a question asked while another is open waits for it (first in,
 		 * first shown). `signal` takes the question back (it then resolves false).
 		 */
+		/**
+		 * The encrypted data disk's passphrase (crypt.ts dataDiskKey()), in the
+		 * passphrase dialog (components/Overlays.tsx PassphraseDialog): a new one
+		 * (typed twice, the dialog checks they match) or the disk's. null: boot
+		 * without /data.
+		 */
+		askPassphrase(q: { mode: "create" | "unlock"; error?: string }): Promise<string | null> {
+			if (document.pointerLockElement) document.exitPointerLock();
+			return new Promise((resolve) => {
+				const id = ++askId;
+				passAnswer = (v) => { if ($.get().passAsk?.id === id) $.set({ passAsk: null }); resolve(v); };
+				$.set({ passAsk: { id, ...q } });
+			});
+		},
+		answerPassphrase(value: string | null) {
+			const a = passAnswer;
+			passAnswer = null;
+			a?.(value);
+		},
 		ask(q: Omit<Ask, "id">, { signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
 			if (document.pointerLockElement) document.exitPointerLock(); // the pointer must reach the buttons
 			if (signal?.aborted) return Promise.resolve(false);
@@ -677,6 +698,7 @@ export function createUi(cfg: Config) {
 		const append = o.append.trim();
 		set("append", append && append !== DEFAULT_CMDLINE ? append : null);
 		set("data", o.data === "off" ? "0" : null);
+		set("crypt", o.crypt === "on" ? "1" : null);
 		set("datasize", o.datasize === String(DATA_SIZE_DEFAULT) ? null : o.datasize);
 		set("root", o.root === "safe" ? "initramfs" : null);
 		// Worker thread and CPUs: saved only where they differ from this device's defaults (config.ts).

@@ -1,55 +1,48 @@
 # SPDX-License-Identifier: MIT
-# unkernel in a container, with its persistent data disk encrypted at rest.
-# docker/README.md has the server setup; in short:
+# The unkernel web page (the desktop of unkernel.dev), self-hosted: the page,
+# its kernel and distro images, and a Wisp server for the guests' network.
+# Each visitor's Linux runs in their own browser; its data disk is kept in
+# the browser (fresh, saved, or encrypted with a passphrase: Settings,
+# Storage). docker/README.md has the setup; in short:
 #
-#   docker compose -f docker/compose.yaml up -d --build
-#   docker attach unkernel        # type the disk passphrase, Ctrl-P Ctrl-Q detaches
+#   SITE_ADDRESS=unkernel.example.com docker compose -f docker/compose.yaml up -d --build
 #
-# The SDK and CLI are built from this checkout (js/); the kernel
-# (unkernel.wasm) and the guest renderers come from the npm release named by
-# UNKERNEL_RELEASE, which must match the commit this checkout is based on
-# (their ABI is checked at boot); the distro images from the same GitHub
-# release.
+# The page is built from this checkout (web/, js/); the kernel (unkernel.wasm),
+# the GL and Vulkan helpers and the distro images come prebuilt from the
+# release UNKERNEL_RELEASE, which must match the upstream commit this
+# checkout is based on (the page checks the kernel's ABI).
 
-# Node 24.20 or later; public.ecr.aws/docker/library/node:24-bookworm-slim is
-# the same image without Docker Hub's pull limits.
-ARG NODE_IMAGE=node:24-bookworm-slim
+# public.ecr.aws mirrors Docker's official images without Docker Hub's pull limits.
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node:24-bookworm-slim
 ARG UNKERNEL_RELEASE=0.3.0-261211-8c60aa6
 
 FROM ${NODE_IMAGE} AS build
 ARG UNKERNEL_RELEASE
+# alpine,debian: the distros the page offers (Debian adds about 75 MiB).
+ARG UNKERNEL_DISTROS=alpine,debian
 WORKDIR /src
 RUN corepack enable
-# The released kernel bundle and renderers (prebuilt: building the kernel takes a patched LLVM).
-RUN mkdir -p /release && cd /release \
-	&& npm pack --silent "unkernel@${UNKERNEL_RELEASE}" \
-	&& tar xzf unkernel-*.tgz \
-	&& mkdir -p /release/gl && cp package/dist/virgl.mjs package/dist/virgl.wasm /release/gl/
-COPY package.json pnpm-lock.yaml tsconfig.json build.config.ts LICENSE LICENSE-MIT THIRD-PARTY.md ./
-RUN pnpm install --ignore-workspace --no-frozen-lockfile
-COPY js ./js
-# js/unkernel.wasm and js/virgl.wasm are symlinks into vendor/ (a source build): use the release's.
+COPY docker/fetch-release.mjs /tmp/
+RUN UNKERNEL_DISTROS="${UNKERNEL_DISTROS}" node /tmp/fetch-release.mjs "${UNKERNEL_RELEASE}" /release
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY web/package.json web/
+RUN pnpm install --frozen-lockfile
+COPY . .
 RUN rm -f js/unkernel.wasm js/virgl.wasm \
-	&& npm pkg set version="${UNKERNEL_RELEASE}" \
-	&& UNKERNEL_BUNDLE=/release/package/dist/unkernel.wasm UNKERNEL_GL=/release/gl UNKERNEL_VK=/release/package/dist/kwvk-naga.wasm pnpm build \
-	&& mkdir -p /out && npm pack --silent --pack-destination /out
+	&& cd web \
+	&& KW_KERNEL=/release/unkernel.wasm KW_DISTROS=/release/distros KW_GL=/release/gl KW_VK=/release/vk \
+	   KW_WISP=/wisp/ KW_LOCAL=0 pnpm build
 
 FROM ${NODE_IMAGE}
-ARG UNKERNEL_RELEASE
-# Distros baked into the image (comma-separated: alpine, debian; debian adds about 78 MB).
-ARG UNKERNEL_DISTROS=alpine
-LABEL org.opencontainers.image.title="unkernel (encrypted data disk)" \
-	org.opencontainers.image.description="Linux on WebAssembly with an encrypted persistent disk, unlocked at boot" \
+LABEL org.opencontainers.image.title="unkernel web (self-hosted)" \
+	org.opencontainers.image.description="The unkernel desktop page with its kernel, distros and a Wisp server; data disks fresh, saved or encrypted in the browser" \
 	org.opencontainers.image.licenses="MIT AND GPL-2.0-only"
-COPY --from=build /out/unkernel-*.tgz /tmp/
-RUN npm install -g /tmp/unkernel-*.tgz && rm /tmp/unkernel-*.tgz && npm cache clean --force
-# The distro images, fetched and verified now so a boot needs no download.
-ENV UNKERNEL_CACHE_DIR=/opt/unkernel/cache
-RUN cd "$(npm root -g)/unkernel" && PREFETCH="${UNKERNEL_DISTROS}" node --input-type=module \
-	-e 'const u = await import("./dist/node.mjs"); for (const d of process.env.PREFETCH.split(",")) console.log(await u.fetchDistro(d));' 
-COPY docker/entrypoint.sh /usr/local/bin/unkernel-entrypoint
-RUN chmod 755 /usr/local/bin/unkernel-entrypoint && mkdir -p /data && chown node:node /data /opt/unkernel/cache -R
+RUN npm install -g @mercuryworkshop/wisp-js@0.5.4 && npm cache clean --force
+COPY --from=build /src/web/.output /app
+COPY docker/start.sh /usr/local/bin/unkernel-start
+RUN chmod 755 /usr/local/bin/unkernel-start
 USER node
-VOLUME /data
-WORKDIR /data
-ENTRYPOINT ["unkernel-entrypoint"]
+WORKDIR /app
+ENV NODE_ENV=production
+EXPOSE 3000 5001
+CMD ["unkernel-start", "web"]

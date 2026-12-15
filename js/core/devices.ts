@@ -31,6 +31,7 @@
 //          caller's thread: in worker mode the worker's NetStack passes the
 //          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
+import { EncryptedDisk } from "./crypt.ts";
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
@@ -100,6 +101,13 @@ export interface DataDiskSpec extends SpecCommon {
 	snapshotLimit?: number;
 	/** The disk's size in bytes: a new or smaller saved disk is made or grown this large, never shrunk (openDataDisk()'s `size`). */
 	size?: number;
+	/**
+	 * Encrypt it (core/crypt.ts): the unlocked 512-bit master key, hex. The
+	 * store (default name "kwcrypt") then holds only AES-256-XTS sectors over
+	 * a zero base; a blank one gets the template written through the
+	 * encryption. Not with mode "snapshot".
+	 */
+	encryptionKey?: string;
 }
 
 export type DiskSpec = FileDiskSpec | HttpDiskSpec | DataDiskSpec;
@@ -346,10 +354,13 @@ export interface DiskState {
 	extents?: number;
 	storedBytes?: number;
 	opfs?: OpfsDiskStats;
+	/** An EncryptedDisk (core/crypt.ts) over the store these numbers describe. */
+	encrypted?: boolean;
 }
 
 /** A snapshot of disk `d` (structured-cloneable). */
 export function diskState(d: BlockDevice, index: number, kind: string): DiskState {
+	if (d instanceof EncryptedDisk) return { ...diskState(d.inner, index, kind), encrypted: true };
 	const s: DiskState = {
 		index, kind, size: d.size, readOnly: !!d.readOnly || !!((d.flags ?? 0) & F_RO),
 		persistent: !!d.persistent, flushSeq: d.flushSeq ?? 0, saving: !!d.saving,

@@ -252,7 +252,12 @@ under a random master key, which the passphrase unlocks through scrypt (as
 LUKS does). The passphrase is asked before the kernel boots, or read from
 `--passphrase-file`, `UNKERNEL_PASSPHRASE_FILE` or `UNKERNEL_PASSPHRASE`; a
 wrong one exits with code 3. SIGTERM powers the guest off cleanly.
-[docker/README.md](docker/README.md) runs it on a server in Docker.
+
+The page has the same option: Settings, Storage, *Encrypt the data disk*
+(`?crypt=1`), a disk of its own that the kernel worker encrypts in the
+browser, unlocked with a passphrase before each boot.
+[docker/README.md](docker/README.md) self-hosts the page, with its kernel,
+distros and a Wisp server, in Docker.
 
 ## 🔍 How it works
 

@@ -176,6 +176,8 @@ export interface UiState {
 	pasteOpen: boolean;
 	/** A question in the confirm dialog (ui.ask()), or null. */
 	ask: Ask | null;
+	/** The encrypted data disk's passphrase being asked (ui.askPassphrase(), crypt.ts), or null. */
+	passAsk: { id: number; mode: "create" | "unlock"; error?: string } | null;
 	/** Paused by hand (boot.ts, autosuspend.ts Pause): saved and held; the notice offers Continue (components/Overlays.tsx). */
 	paused: boolean;
 	/** The shortcut prefix (Ctrl-A, keys.ts) was pressed: the next key is a command. */
@@ -250,6 +252,8 @@ export interface Options {
 	cam: "on" | "off";
 	append: string;
 	data: "on" | "off";
+	/** The encrypted data disk (?crypt=1, crypt.ts). */
+	crypt: "on" | "off";
 	/** The data disk's size in GiB (?datasize=; config.ts dataSizeCap()). */
 	datasize: string;
 	root: "overlay" | "safe";

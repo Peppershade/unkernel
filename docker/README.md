@@ -1,134 +1,146 @@
-# unkernel on a server, with an encrypted disk
+# unkernel on your own server
 
-This runs unkernel (Alpine or Debian on Linux compiled to WebAssembly) in a
-Docker container. Everything the guest keeps goes to a persistent data disk
-that is **encrypted at rest**, and you unlock it with a passphrase each time
-the machine boots, as with LUKS on a laptop.
+This runs the unkernel website, the same desktop as unkernel.dev, from your
+own server. Each visitor's Linux runs in their own browser, as on the real
+site. The server only sends the page, the kernel and the distro images
+(Alpine and Debian), and relays the guests' network.
 
-- **Cipher:** AES-256-XTS per 512-byte sector, as dm-crypt uses.
-- **Key:** a random 512-bit master key is stored in the image's header. It is
-  wrapped with AES-256-GCM under a key derived from your passphrase with scrypt
-  (N=2^17, r=8, p=1; about 0.3 s and 128 MiB per attempt).
-- **What leaks:** the image file is sparse. It shows which sectors were ever
-  written, but not their contents.
-- **What it does not do:** like LUKS, XTS keeps the data confidential but does
-  not detect tampering.
-- **What's protected:** the disk image on the server's storage, its backups and
-  snapshots. A running machine holds the key in memory, as any unlocked disk
-  does.
+## The data disk: fresh, saved or encrypted
+
+The data disk is `/data` in the guest. It also holds your changes to the
+root file system: installed packages, your home directory, settings. It lives
+in the visitor's browser, never on the server. Each visitor picks one of three
+modes in **Settings → Storage**:
+
+| Mode | Setting | URL | What you get |
+| --- | --- | --- | --- |
+| Fresh | *Data disk* off | `?data=0` | A clean system at every boot; nothing is saved. |
+| Saved (default) | *Data disk* on | `?crypt=0` | Created in the browser on the first visit (OPFS, or IndexedDB where OPFS is missing), kept across visits. As on unkernel.dev, Export and Import move it as a `.kwsparse.gz` file. |
+| Encrypted | *Encrypt the data disk* on | `?crypt=1` | A separate disk, encrypted in the browser. Its passphrase is asked before every boot. |
+
+**About the encrypted disk:**
+- **Cipher:** every 512-byte sector is encrypted with AES-256-XTS (as LUKS and
+  dm-crypt do) before the browser stores it.
+- **Key:** a random 512-bit master key, wrapped with AES-256-GCM under a key
+  derived from the passphrase (PBKDF2-SHA256, 600,000 iterations).
+- **What stays in the browser:** the passphrase and the key never leave it,
+  and the server never sees the disk at all.
+- **First boot:** the page asks for a new passphrase twice and creates the
+  disk from the empty file system.
+- **Later boots:** it asks to unlock. A wrong passphrase is asked again, and
+  *Boot without /data* starts without the disk.
+- **Lost passphrase:** it cannot be recovered. **Reset** (Settings → Storage)
+  deletes the disk and its key, and the next boot creates a new one.
+- **Separate from the saved disk:** turning encryption off brings the saved
+  disk back as it was. Turning it on again unlocks the encrypted one.
+- **Export and Import are off** for the encrypted disk, so it never leaves the
+  browser decrypted.
+- **What still shows:** the browser's storage shows which parts of the disk
+  were ever written, not what they hold.
+- **No tamper detection:** as with LUKS, XTS keeps the data secret but does
+  not detect changes to it.
+- **Needs HTTPS:** the encryption runs in the kernel's worker thread, which the
+  browser only allows on a cross-origin isolated (HTTPS) page. This setup
+  provides that. On plain http, the encrypted mode boots without `/data`
+  rather than with an unencrypted disk.
+
+Settings are saved per browser, so a visitor who turns encryption on keeps it.
+To send someone straight to it, link `https://your-site/?crypt=1`.
 
 ## Requirements
 
-- Linux on x86-64 or arm64, with Docker Engine and the Compose plugin
-  (`docker compose version`)
-- 1-2 GiB of RAM for the default 1024 MiB guest, plus disk space for the data
-  disk (sparse: it uses only what the guest writes)
-- Outbound HTTPS while building (npm, GitHub releases). At run time the
-  guest's network uses the server's own connection.
+- A Linux server (x86-64 or arm64) with Docker Engine and the Compose plugin
+- Ports 80 and 443 reachable, if you use a domain with a Let's Encrypt
+  certificate
+- About 1 GB of disk space for the image. The server needs little memory:
+  the guests run in the visitors' browsers.
+- Visitors need a current Chrome, Edge, Firefox or Safari (JSPI), as on
+  unkernel.dev.
 
 ## Set it up
 
 ```sh
 git clone -b encrypted-boot https://github.com/Peppershade/unkernel.git
 cd unkernel
+cp docker/env.example docker/.env      # set SITE_ADDRESS
 docker compose -f docker/compose.yaml up -d --build
-docker attach unkernel
 ```
 
-On the first start the container asks for a new passphrase twice, creates
-the encrypted disk (`UNKERNEL_DATA_SIZE`, 20 GiB by default) in the
-`unkernel-data` volume, and boots. **The passphrase cannot be recovered:**
-without it the data is gone.
+Then open `https://SITE_ADDRESS/`. The first build takes a few minutes. It
+downloads the release's kernel from npm and the distro images from GitHub,
+checking them against their SHA-256 sums.
 
-When you attach, you are on the guest's console:
+Three containers run:
 
-- Type the passphrase when asked. It is not echoed.
-- **Ctrl-P Ctrl-Q** detaches and leaves the guest running.
-- **Ctrl-]** or `sudo poweroff` stops the guest. With `restart: unless-stopped`
-  it boots again and waits for the passphrase.
-- **Ctrl-C** goes to the guest, so it does not stop the container.
+- **web:** the page, the kernel and the images, on port 3000 inside Docker.
+- **wisp:** the guests' network, a [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
+  server, on port 5001 inside Docker.
+- **caddy:** HTTPS, which proxies `/wisp/` to wisp and everything else to web.
 
-After a reboot of the server, or `docker compose restart`, the container
-waits at the passphrase prompt until you `docker attach unkernel` and type it.
-`docker logs unkernel` shows whether it is waiting.
+**`SITE_ADDRESS`:**
+- **A domain** pointing at the server: Caddy gets a Let's Encrypt certificate
+  by itself. This is the best option.
+- **The server's IP address, or `localhost`:** Caddy uses a certificate from
+  its own CA, and browsers warn about it until you trust that CA's root
+  certificate. Copy it out with:
 
-`docker compose -f docker/compose.yaml stop` powers the guest off cleanly
-(SIGTERM runs `poweroff` in the guest; ext4 is left clean).
+  ```sh
+  docker compose -f docker/compose.yaml exec caddy cat /data/caddy/pki/authorities/local/root.crt > caddy-root.crt
+  ```
 
-## Settings
+  Then import `caddy-root.crt` into your computer's or browser's trusted
+  certificates.
 
-Edit `environment:` in `docker/compose.yaml`:
+## Security
 
-| Variable | Default | Does |
-| --- | --- | --- |
-| `UNKERNEL_DISTRO` | `alpine` | `alpine` or `debian` (build with `UNKERNEL_DISTROS: alpine,debian` to bake Debian in) |
-| `UNKERNEL_MEM` | `1024` | guest memory in MiB |
-| `UNKERNEL_CPUS` | 1 | guest CPUs |
-| `UNKERNEL_DATA_SIZE` | `20G` | size of a new disk (a disk that exists keeps its size; see `crypt grow`) |
-| `UNKERNEL_FORWARDS` | none | guest ports to publish, `"HOSTPORT:GUESTPORT ..."` |
-| `UNKERNEL_ARGS` | none | more `unkernel` CLI options (`unkernel --help`) |
+The Wisp server makes TCP and UDP connections for the guests, so it is a
+proxy for anyone who can use the page:
 
-To reach a service in the guest, forward it and publish the port. For SSH
-in the guest, on port 2222 of the server's loopback:
+- It refuses private and loopback addresses, so guests cannot reach your
+  server's own network or the other containers.
+- Caddy only lets the site's own pages connect to it. Other websites' pages
+  get a 403.
+- Scripts can fake the Origin header, though. **On the internet, put a login
+  on the site:**
 
-```yaml
-    environment:
-      UNKERNEL_FORWARDS: "2222:22"
-    ports:
-      - "127.0.0.1:2222:2222"
-```
+  1. Create a password hash:
 
-Then in the guest (Alpine): `sudo apk add openssh && sudo ssh-keygen -A &&
-sudo /usr/sbin/sshd`, and set a password or key for `user`.
+     ```sh
+     docker run --rm public.ecr.aws/docker/library/caddy:2 caddy hash-password --plaintext 'your password'
+     ```
 
-## Unlocking without a person (optional)
+  2. Put `AUTH_USER` and `AUTH_HASH` in `docker/.env`, writing every `$` in the
+     hash as `$$`.
+  3. Uncomment the `basic_auth` block in `docker/Caddyfile`.
+  4. Run `docker compose -f docker/compose.yaml up -d`.
 
-To boot without typing, give the container the passphrase as a Docker
-secret. Uncomment the `secrets:` blocks in `docker/compose.yaml` and put the
-passphrase in `docker/passphrase.txt` (`chmod 600`; git ignores it). This
-trades away most of the protection: anyone with the server's disk has both the
-image and its passphrase. It still protects copies of the volume and backups
-that leave without that file.
+  The browser then asks for the login once, and the page's network works
+  through it.
 
-## Managing the disk
+## Behind your own reverse proxy
 
-The image's entrypoint runs `unkernel crypt ...` when it is given `crypt`.
-Stop the machine first (`docker compose -f docker/compose.yaml stop`):
+Leave out the caddy service, and publish web's 3000 and wisp's 5001 (or
+connect your proxy to the compose network). Your proxy must:
 
-```sh
-# change the passphrase (the data is not rewritten)
-docker compose -f docker/compose.yaml run --rm unkernel crypt passwd /data/disk.img
-# grow the disk; the guest grows its file system at the next boot
-docker compose -f docker/compose.yaml run --rm unkernel crypt grow /data/disk.img 50G
-# the header: size and key derivation parameters
-docker compose -f docker/compose.yaml run --rm unkernel crypt info /data/disk.img
-```
-
-To bring an existing plain data disk (`--data FILE` from `npx unkernel`) over,
-copy it into the volume and run
-`crypt encrypt /data/plain.img /data/disk.img`. Check that it boots, then
-delete the plain copy.
-
-Back up the volume while the machine is stopped. The file is ciphertext,
-so the backup is encrypted too.
-
-```sh
-docker run --rm -v unkernel_unkernel-data:/data -v "$PWD":/backup busybox \
-  tar -cSf /backup/unkernel-disk.tar -C /data disk.img
-```
+- serve the site over HTTPS
+- send `/wisp/` to wisp:5001 with WebSocket upgrades, and only for requests
+  whose `Origin` is the site itself
+- send everything else to web:3000 as it is: the page sets its own
+  `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers.
+  Don't compress the `/distros/` images, which are read with Range requests.
 
 ## Updating
 
-The SDK and CLI are built from this checkout. The kernel comes from the npm
-release named by `UNKERNEL_RELEASE` in the `Dockerfile`, which must match
-the upstream commit the checkout is based on. To move to a newer upstream
+The page is built from this checkout. The kernel and images come from the
+release named by `UNKERNEL_RELEASE` in the `Dockerfile`, which must match the
+upstream commit the checkout is based on. To move to a newer upstream
 release:
 
 1. Rebase this branch onto its tag.
 2. Set `UNKERNEL_RELEASE` to that version.
 3. Run `docker compose -f docker/compose.yaml up -d --build`.
 
-The disk format does not depend on the release.
+Visitors keep their disks, because those are in their browsers.
 
-If Docker Hub limits your pulls, build with
-`--build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:24-bookworm-slim`.
+To leave Debian out of the image (about 75 MiB), set `UNKERNEL_DISTROS=alpine`
+in `docker/.env`.

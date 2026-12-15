@@ -19,6 +19,8 @@ import { BaseDisk, CowDisk, HttpBase } from "../core/block.ts";
 import { bundledBoot } from "../core/kernel.ts";
 import { coreDevices, extendDevices, type DataDiskSpec, type DeviceContext, type DeviceRegistry, type HttpDiskSpec } from "../core/devices.ts";
 import { IdbStore, openDataDisk } from "./disk.ts";
+import { EncryptedDisk } from "../core/crypt.ts";
+import { decodeKwsparse, encodeKwsparse, gunzipIfNeeded } from "../core/kwsparse.ts";
 
 export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 	disks: {
@@ -32,6 +34,7 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 		async data(spec: DataDiskSpec, ctx: DeviceContext) {
 			const template = spec.template === "bundled" ? bundledBoot(ctx.module).datadisk : spec.template;
 			if (!template) throw new Error("no template (the kernel has no unkernel.datadisk section)");
+			if (spec.encryptionKey) return openEncryptedDataDisk(spec, template, ctx);
 			const common = { template, name: spec.name, version: spec.version, size: spec.size, log: ctx.log };
 			const opfs = spec.backend === "opfs";
 			if (spec.mode === "snapshot") {
@@ -53,3 +56,28 @@ export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 		},
 	},
 });
+
+/**
+ * The encrypted data disk (DataDiskSpec.encryptionKey): its store (IndexedDB
+ * or OPFS, named "kwcrypt" unless the spec names it) is a zero disk of the
+ * template's size, or the spec's, that holds only encrypted sectors; the
+ * template is written through the encryption when the store is blank. No
+ * fallback to a disk in memory: a store that cannot be opened fails, and the
+ * page boots without /data rather than with an unencrypted one.
+ */
+async function openEncryptedDataDisk(spec: DataDiskSpec, template: Uint8Array, ctx: DeviceContext): Promise<EncryptedDisk> {
+	if (spec.mode === "snapshot") throw new Error("the encrypted data disk has no snapshot mode");
+	const tpl = decodeKwsparse(await gunzipIfNeeded(template));
+	const zero = encodeKwsparse({ size: tpl.size, blockSize: tpl.blockSize, blocks: new Map() });
+	const inner = await openDataDisk({
+		template: zero, name: spec.name ?? "kwcrypt", version: spec.version, size: spec.size, log: ctx.log,
+		backend: spec.backend === "opfs" ? "opfs" : "idb", onError: (e) => ctx.onDiskError(ctx.index, e),
+	});
+	const disk = new EncryptedDisk(inner, spec.encryptionKey!);
+	if (await disk.isBlank()) {
+		const t0 = performance.now();
+		const n = await disk.fill(tpl);
+		ctx.log(`[host] data disk: new encrypted disk, wrote the template's ${n} blocks (${(performance.now() - t0).toFixed(0)} ms)`);
+	}
+	return disk;
+}

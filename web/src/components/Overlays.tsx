@@ -7,7 +7,7 @@
 // that gave way to the one with the data disk, and the toast, a
 // small notification under the top bar. The boot's progress is the top
 // bar's boot indicator (BootIndicator.tsx).
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { inSurface, isField } from "../focus.ts";
 import { KW } from "../kw.ts";
 import { useStore } from "../store.ts";
@@ -153,5 +153,59 @@ export function Confirm() {
 		<Alert id="confirm" open={!!ask} seq={ask?.id} icon={ask?.icon} title={ask?.title ?? ""} msg={ask?.msg} detail={ask?.url}
 			ok={ask?.ok ?? "OK"} cancel={ask?.cancel} danger={ask?.danger} untrusted={ask?.untrusted} yesNo={!ask?.required} required={ask?.required}
 			onAnswer={(ok) => { if (ask) ui.answer(ok, ask.id); }} />
+	);
+}
+
+/**
+ * The encrypted data disk's passphrase (ui.askPassphrase(), crypt.ts), asked
+ * before the boot: #passphrase with #passphrase-input (and, for a new disk,
+ * #passphrase-repeat), #passphrase-ok and #passphrase-skip (boot without
+ * /data). Only its buttons answer (Esc does not skip by accident).
+ */
+export function PassphraseDialog() {
+	const q = useStore((s) => s.passAsk);
+	const a = useRef<HTMLInputElement>(null), b = useRef<HTMLInputElement>(null);
+	const [problem, setProblem] = useState<string | null>(null);
+	useEffect(() => {
+		setProblem(null);
+		if (!q) return;
+		if (a.current) a.current.value = "";
+		if (b.current) b.current.value = "";
+		a.current?.focus();
+	}, [q?.id]);
+	const ui = KW.ui!;
+	const create = q?.mode === "create";
+	const submit = () => {
+		const v = a.current?.value ?? "";
+		if (!v) return setProblem("Type a passphrase.");
+		if (create && v !== (b.current?.value ?? "")) return setProblem("The passphrases differ.");
+		if (create && v.length < 8) return setProblem("Use at least 8 characters.");
+		ui.answerPassphrase(v);
+	};
+	const shown = problem ?? q?.error;
+	return (
+		<Dialog id="passphrase" open={!!q} onCancel={() => {}} required labelledBy="passphrase-title" describedBy="passphrase-msg"
+			onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }}>
+			{q && (
+				<AlertContent id="passphrase" icon="mark" title={create ? "Encrypt the data disk" : "Unlock the data disk"}
+					msg={create
+						? "Choose a passphrase for the encrypted /data. It is asked at every boot and cannot be recovered: without it, the disk is lost."
+						: "/data is encrypted. Enter its passphrase to boot with it."}
+					actions={<>
+						<AlertButton id="passphrase-skip" onClick={() => ui.answerPassphrase(null)}>Boot without /data</AlertButton>
+						<AlertButton id="passphrase-ok" kind="primary" onClick={submit}>{create ? "Create" : "Unlock"}</AlertButton>
+					</>}>
+					<form onSubmit={(e) => { e.preventDefault(); submit(); }} className="mt-3 flex flex-col gap-2">
+						<input id="passphrase-input" ref={a} type="password" autoComplete={create ? "new-password" : "current-password"} aria-label="Passphrase"
+							placeholder="Passphrase" className="field block w-full p-2 text-[13px] pointer-coarse:text-base" />
+						{create && (
+							<input id="passphrase-repeat" ref={b} type="password" autoComplete="new-password" aria-label="Repeat the passphrase"
+								placeholder="Repeat the passphrase" className="field block w-full p-2 text-[13px] pointer-coarse:text-base" />
+						)}
+						{shown && <p id="passphrase-error" role="alert" className="text-left text-[12.5px] text-err">{shown}</p>}
+					</form>
+				</AlertContent>
+			)}
+		</Dialog>
 	);
 }

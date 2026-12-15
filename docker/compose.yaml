@@ -1,47 +1,50 @@
 # SPDX-License-Identifier: MIT
-# unkernel with an encrypted data disk. From the repository root:
+# The unkernel page, self-hosted. From the repository root:
 #
+#   cp docker/env.example docker/.env      # set SITE_ADDRESS
 #   docker compose -f docker/compose.yaml up -d --build
-#   docker attach unkernel     # type the passphrase (twice on the first start)
-#                              # Ctrl-P Ctrl-Q detaches and leaves it running
 #
-# docker/README.md has the details.
+# Then open https://SITE_ADDRESS/. docker/README.md has the details.
 name: unkernel
+
+x-image: &image
+  build:
+    context: ..
+    dockerfile: Dockerfile
+    args:
+      UNKERNEL_DISTROS: ${UNKERNEL_DISTROS:-alpine,debian}
+  image: unkernel-web:latest
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+
 services:
-  unkernel:
-    build:
-      context: ..
-      dockerfile: Dockerfile
-      args:
-        UNKERNEL_DISTROS: alpine        # alpine,debian to bake both in
-    image: unkernel-encrypted:latest
-    container_name: unkernel
+  # The page, the kernel and the distro images.
+  web:
+    <<: *image
+    command: ["unkernel-start", "web"]
+  # The guests' network: a Wisp server (private and loopback addresses refused).
+  wisp:
+    <<: *image
+    command: ["unkernel-start", "wisp"]
+  # HTTPS (needed for the encrypted data disk), and the Wisp server under /wisp/.
+  caddy:
+    image: public.ecr.aws/docker/library/caddy:2
     restart: unless-stopped
-    # A terminal for the passphrase prompt and the guest's console.
-    stdin_open: true
-    tty: true
-    # An init as PID 1 forwards docker stop's SIGTERM: the guest powers off cleanly.
-    init: true
-    stop_grace_period: 30s
+    depends_on: [web, wisp]
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
     environment:
-      UNKERNEL_DISTRO: alpine
-      UNKERNEL_MEM: "1024"
-      UNKERNEL_DATA_SIZE: 20G           # only used when the disk is created
-      UNKERNEL_FORWARDS: ""             # e.g. "2222:22 8080:80", and publish them under ports:
-    # ports:
-    #   - "127.0.0.1:2222:2222"
-    #   - "8080:8080"
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      AUTH_USER: ${AUTH_USER:-}
+      AUTH_HASH: ${AUTH_HASH:-}
     volumes:
-      - unkernel-data:/data
-    # Unattended unlock (the passphrase then sits on this server's disk, which
-    # weakens the encryption to the protection of that file): uncomment, and
-    # put the passphrase in docker/passphrase.txt (chmod 600).
-    # secrets:
-    #   - unkernel_passphrase
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
 
 volumes:
-  unkernel-data:
-
-# secrets:
-#   unkernel_passphrase:
-#     file: ./passphrase.txt
+  caddy-data:
+  caddy-config:

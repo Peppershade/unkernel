@@ -39,6 +39,7 @@
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
+import { CryptError } from "../core/crypt.ts";
 import { readKwsparse } from "../core/kwsparse.ts";
 import { FileDisk } from "./disk.ts";
 import { readFd } from "./fd-read.ts";
@@ -53,9 +54,7 @@ const KEY_BYTES = 64; // AES-256-XTS: two 256-bit keys
 const DEFAULT_KDF = { logN: 17, r: 8, p: 1 };
 const AAD_END = 68;
 
-export class CryptError extends Error {
-	override name = "CryptError";
-}
+export { CryptError };
 
 export interface CryptHeader {
 	version: number;

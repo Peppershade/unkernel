@@ -29,7 +29,8 @@ import "@wterm/dom/src/terminal.css";
 import { WTerm } from "@wterm/dom";
 import { prefetchApkIndexes } from "./apk.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
-import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, swapCmdline, vkAdapterBlocker } from "./config.ts";
+import { CPUS_ONCE_KEY, DATA_SIZE_DEFAULT, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, swapCmdline, vkAdapterBlocker } from "./config.ts";
+import { CRYPT_STORE, dataDiskKey, deleteHeader } from "./crypt.ts";
 import { OTHER_TAB, attachDataDisk, dataStores, detachDataDisk, diskLockFreed, downloadKwsparse, exportDataDisk, importDataDisk, resetDataDisk, resetOpfsDataDisk, runDataJob, storageState, acquireDiskLock, type DataAttach, type DiskLock } from "./data.ts";
 import { createDisplayUi } from "./display.ts";
 import { isPageChrome, ownsKeys } from "./focus.ts";
@@ -302,7 +303,7 @@ export function start(): void {
 		const w = d ? undefined : workerData();
 		const show = (persistent: boolean, backend: string | undefined, detail: string, notice: string | undefined) => {
 			if (persistent && saveFailure) ui.dataStatus(`Saving to ${storeName(backend === "opfs" ? "opfs" : "idb")} failed: ${saveFailure}; disk changes are not saved.`, { detail, tone: "err" });
-			else if (persistent) ui.dataStatus(`Saved in this browser (${storeName(backend === "opfs" ? "opfs" : "idb")})`, { detail });
+			else if (persistent) ui.dataStatus(`Saved in this browser (${storeName(backend === "opfs" ? "opfs" : "idb")}${workerData()?.encrypted ? ", encrypted" : ""})`, { detail });
 			else ui.dataStatus(`In memory only: ${notice ?? "not saved"}.`, { tone: "warn" });
 		};
 		if (w) {
@@ -351,6 +352,14 @@ export function start(): void {
 		const t0 = performance.now();
 		if (cfg.datastoreWhy) dataLog(`[host] data disk: IndexedDB, not OPFS: ${cfg.datastoreWhy}`);
 		let attached: DataAttach;
+		if (cfg.crypt && cfg.data) {
+			// The encryption runs in the kernel worker: inline (?worker=0, no cross-origin isolation) there is no encrypted disk, and no plain one instead.
+			attached = { disk: null, lock: null, backend: "idb", reason: "the encrypted data disk needs the kernel worker (a cross-origin isolated page, not ?worker=0)" };
+			data = attached;
+			KW.dataDisk = null;
+			showData(null, performance.now() - t0);
+			return [];
+		}
 		try {
 			attached = await attachDataDisk({ enabled: cfg.data, bundled: bundledBoot(module).datadisk, size, lock: diskLock, log: dataLog, onError: saveError });
 		} catch (e) {
@@ -503,6 +512,24 @@ export function start(): void {
 			}
 			if (backend === "idb" && typeof indexedDB === "undefined") {
 				data = { disk: null, lock, backend, reason: "no IndexedDB in this browser" };
+			} else if (cfg.crypt) {
+				// The encrypted disk (crypt.ts): its key from the passphrase, before the worker opens the store.
+				let key: string | null = null;
+				try {
+					key = await dataDiskKey({
+						ask: (q) => ui.askPassphrase(q),
+						size: size ?? DATA_SIZE_DEFAULT * 1073741824,
+						onCreate: () => resetDataDisk({ name: CRYPT_STORE, backend }),
+						log: dataLog,
+					});
+				} catch (e) {
+					warn(`Encrypted data disk: ${(e as Error).message}`);
+				}
+				if (key) {
+					data = { disk: null, lock, backend, from: "bundled in the kernel (encrypted)", spec: true };
+					return [{ kind: "data", template: "bundled", mode: "persistent", backend, size, name: CRYPT_STORE, encryptionKey: key, optional: true }];
+				}
+				data = { disk: null, lock, backend, reason: "encrypted, not unlocked (booted without /data)" };
 			} else {
 				data = { disk: null, lock, backend, from: "bundled in the kernel", spec: true };
 				return [{ kind: "data", template: "bundled", mode: "persistent", backend, size, optional: true }];
@@ -548,6 +575,7 @@ export function start(): void {
 	addEventListener("pagehide", () => { void KW.sync!(); });
 	/** Download the data disk as a .kwsparse.gz file (synced first). */
 	KW.exportData = async () => {
+		if (cfg.crypt) throw new Error("export is not available for the encrypted data disk (it would leave the browser decrypted)");
 		const d = data?.disk;
 		const w = d ? undefined : workerData();
 		if (w && vm instanceof WorkerKernel) {
@@ -585,6 +613,7 @@ export function start(): void {
 	const dataBackend = (): DataDiskBackend => data?.backend ?? cfg.datastore;
 	/** Replace the saved data disk with a .kwsparse[.gz] file (File, Blob or bytes), then reload. */
 	KW.importData = async (file) => {
+		if (cfg.crypt) throw new Error("import is not available for the encrypted data disk; turn encryption off to import into the plain disk");
 		const bytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
 		await takeOverData();
 		// Any size: the next boot grows it to ?datasize=, if larger. OPFS: in a worker of its own (synchronous handles).
@@ -598,7 +627,11 @@ export function start(): void {
 	/** Forget the saved data disk (the next boot starts from the template), then reload. */
 	KW.resetData = async () => {
 		await takeOverData();
-		if (dataBackend() === "opfs") await resetOpfsDataDisk();
+		if (cfg.crypt) {
+			// The encrypted disk and its key: the next boot asks for a new passphrase.
+			await resetDataDisk({ name: CRYPT_STORE, backend: dataBackend() });
+			await deleteHeader();
+		} else if (dataBackend() === "opfs") await resetOpfsDataDisk();
 		else await resetDataDisk();
 		ui.hostLog(`[host] data disk: reset (${storeName(dataBackend())}); reloading`);
 		reloadPage();

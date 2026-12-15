@@ -323,7 +323,9 @@ export function StorageOptions() {
 	return (
 		<OptionsForm>
 			<Checks>
-				<Check id="opt-data" name="data" on="on" off="off" value={o.data} label="Data disk" note="/data, saved in this browser" />
+				<Check id="opt-data" name="data" on="on" off="off" value={o.data} label="Data disk" note="/data, saved in this browser; off: a fresh system at every boot" />
+				<Check id="opt-crypt" name="crypt" on="on" off="off" value={o.crypt} blocked={o.data === "off"} label="Encrypt the data disk"
+					note="A disk of its own, encrypted in this browser (AES-256-XTS); its passphrase is asked at every boot and cannot be recovered" />
 			</Checks>
 			<div className="mt-4 max-w-sm">
 				<DiskSize value={value} min={min} max={max} disabled={o.data === "off" || elsewhere} onLive={setLive}

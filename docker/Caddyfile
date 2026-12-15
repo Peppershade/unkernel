@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+# HTTPS in front of the page and its Wisp server (docker/compose.yaml).
+# SITE_ADDRESS: your domain (a certificate from Let's Encrypt), or an IP
+# address or "localhost" (a certificate from Caddy's own CA, which browsers
+# warn about until you trust it). A secure context is what lets the page run
+# the kernel in a worker with OPFS, which the encrypted data disk needs.
+{$SITE_ADDRESS:localhost} {
+	# A login for the whole site (recommended on the internet: the Wisp
+	# server is a proxy for anyone who can open the page). Uncomment, and set
+	# AUTH_USER and AUTH_HASH in docker/.env (docker/README.md, Login).
+	# basic_auth {
+	# 	{$AUTH_USER} {$AUTH_HASH}
+	# }
+
+	# The Wisp server answers only this site's pages (a browser sends the
+	# page's Origin with the WebSocket; other web pages cannot use it).
+	handle /wisp/* {
+		@foreign not expression `{http.request.header.Origin} == "https://" + {http.request.hostport}`
+		respond @foreign "Forbidden" 403
+		reverse_proxy wisp:5001
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

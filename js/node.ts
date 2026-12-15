@@ -29,7 +29,7 @@ export { FileBase, FileDisk, createImageFromKwsparse, openDisk, openDistroDisk }
 export { DistroFetchError, RELEASE_REPO, defaultCacheDir } from "./node/distro-fetch.ts";
 export type { FetchDistroOptions, FetchDistroProgress } from "./node/distro-fetch.ts";
 export type { OpenDiskOptions } from "./node/disk.ts";
-export { CryptError, EncryptedFileDisk, changePassphrase, createEncryptedImageFromKwsparse, decryptImage, encryptImage, isEncryptedImage, readCryptHeader, unlockImage } from "./node/crypt-disk.ts";
+export { EncryptedFileDisk, changePassphrase, createEncryptedImageFromKwsparse, decryptImage, encryptImage, isEncryptedImage, readCryptHeader, unlockImage } from "./node/crypt-disk.ts";
 export { nodeFs } from "./node/nodefs.ts";
 export { serveWasiPrograms } from "./node/wasi.ts";
 export { directBackend } from "./node/net.ts";
